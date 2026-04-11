@@ -13,7 +13,12 @@ const els = {
   inputMsg: $('inputMsg'),
   btnSend: $('btnSend'),
   status: $('status'),
-  hostIps: $('hostIps')
+  hostIps: $('hostIps'),
+  btnJoinAudio: $('btnJoinAudio'),
+  btnJoinVideo: $('btnJoinVideo'),
+  btnScreenShare: $('btnScreenShare'),
+  btnHangUp: $('btnHangUp'),
+  videoContainer: $('videoContainer')
 };
 
 const STORAGE_NAME = 'wifi-chat-username';
@@ -39,6 +44,17 @@ function displayName() {
 function setComposerEnabled(on) {
   els.inputMsg.disabled = !on;
   els.btnSend.disabled = !on;
+  if (!on) {
+    els.btnJoinAudio.disabled = true;
+    els.btnJoinVideo.disabled = true;
+    els.btnScreenShare.disabled = true;
+    els.btnHangUp.disabled = true;
+    if (typeof stopMedia === 'function') stopMedia();
+  } else {
+    els.btnJoinAudio.disabled = false;
+    els.btnJoinVideo.disabled = false;
+    els.btnScreenShare.disabled = false;
+  }
 }
 
 function appendMessage(obj) {
@@ -76,6 +92,149 @@ function parseLine(line) {
   }
 }
 
+const myClientId = Math.random().toString(36).slice(2, 10);
+let localStream = null;
+const peerConnections = new Map();
+const rtcConfig = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
+
+async function startMedia(video) {
+  try {
+    localStream = await navigator.mediaDevices.getUserMedia({ video, audio: true });
+    els.videoContainer.hidden = false;
+    addVideo(myClientId, localStream, true);
+    
+    els.btnJoinAudio.disabled = true;
+    els.btnJoinVideo.disabled = true;
+    els.btnScreenShare.disabled = true;
+    els.btnHangUp.disabled = false;
+
+    wifiChat.sendLine({ action: 'call_join', clientId: myClientId });
+  } catch (e) {
+    els.status.textContent = 'Media error: ' + e.message;
+  }
+}
+
+async function startScreenShare() {
+  try {
+    localStream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
+    els.videoContainer.hidden = false;
+    addVideo(myClientId, localStream, true); 
+    
+    els.btnJoinAudio.disabled = true;
+    els.btnJoinVideo.disabled = true;
+    els.btnScreenShare.disabled = true;
+    els.btnHangUp.disabled = false;
+
+    const tracks = localStream.getVideoTracks();
+    if (tracks.length > 0) {
+      tracks[0].onended = () => stopMedia();
+    }
+
+    wifiChat.sendLine({ action: 'call_join', clientId: myClientId });
+  } catch (e) {
+    els.status.textContent = 'Screen share error: ' + e.message;
+  }
+}
+
+function stopMedia() {
+  if (localStream) {
+    localStream.getTracks().forEach(t => t.stop());
+    localStream = null;
+  }
+  els.videoContainer.innerHTML = '';
+  els.videoContainer.hidden = true;
+  for (const pc of peerConnections.values()) {
+    pc.close();
+  }
+  peerConnections.clear();
+  
+  els.btnJoinAudio.disabled = false;
+  els.btnJoinVideo.disabled = false;
+  els.btnScreenShare.disabled = false;
+  els.btnHangUp.disabled = true;
+
+  wifiChat.sendLine({ action: 'call_leave', clientId: myClientId });
+}
+
+function addVideo(id, stream, muted = false) {
+  let vid = document.getElementById('vid-' + id);
+  if (!vid) {
+    vid = document.createElement('video');
+    vid.id = 'vid-' + id;
+    vid.autoplay = true;
+    vid.playsInline = true;
+    if (muted) vid.muted = true;
+    els.videoContainer.appendChild(vid);
+  }
+  vid.srcObject = stream;
+}
+
+function removeVideo(id) {
+  const vid = document.getElementById('vid-' + id);
+  if (vid) vid.remove();
+  if (els.videoContainer.childElementCount === 0) {
+    els.videoContainer.hidden = true;
+  }
+}
+
+async function createPeerConnection(remoteId, isInitiator) {
+  if (peerConnections.has(remoteId)) return peerConnections.get(remoteId);
+  const pc = new RTCPeerConnection(rtcConfig);
+  peerConnections.set(remoteId, pc);
+
+  pc.onicecandidate = (e) => {
+    if (e.candidate) {
+      wifiChat.sendLine({ action: 'signal', from: myClientId, to: remoteId, data: { candidate: e.candidate }});
+    }
+  };
+
+  pc.ontrack = (e) => {
+    addVideo(remoteId, e.streams[0]);
+    els.videoContainer.hidden = false;
+  };
+
+  pc.onconnectionstatechange = () => {
+    if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed') {
+      removeVideo(remoteId);
+      pc.close();
+      peerConnections.delete(remoteId);
+    }
+  };
+
+  if (localStream) {
+    localStream.getTracks().forEach(track => pc.addTrack(track, localStream));
+  }
+
+  if (isInitiator) {
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    wifiChat.sendLine({ action: 'signal', from: myClientId, to: remoteId, data: { sdp: pc.localDescription }});
+  }
+
+  return pc;
+}
+
+async function handleSignal(fromId, data) {
+  let pc = peerConnections.get(fromId);
+  if (!pc) {
+    if (!localStream) return; 
+    pc = await createPeerConnection(fromId, false);
+  }
+
+  if (data.sdp) {
+    await pc.setRemoteDescription(new RTCSessionDescription(data.sdp));
+    if (data.sdp.type === 'offer') {
+      const answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
+      wifiChat.sendLine({ action: 'signal', from: myClientId, to: fromId, data: { sdp: pc.localDescription }});
+    }
+  } else if (data.candidate) {
+    try {
+      await pc.addIceCandidate(new RTCIceCandidate(data.candidate));
+    } catch (ignore) {}
+  }
+}
+
 function wireUi() {
   loadName();
   els.username.addEventListener('change', saveName);
@@ -84,9 +243,35 @@ function wireUi() {
     els.status.textContent = msg;
   });
 
-  wifiChat.onChatLine((line) => {
-    appendMessage(parseLine(line));
+  wifiChat.onChatLine(async (line) => {
+    const obj = parseLine(line);
+    if (!obj) return;
+    
+    if (obj.action === 'call_join') {
+      if (obj.clientId !== myClientId && localStream) {
+        createPeerConnection(obj.clientId, true);
+      }
+      return;
+    } else if (obj.action === 'call_leave') {
+      removeVideo(obj.clientId);
+      if (peerConnections.has(obj.clientId)) {
+        peerConnections.get(obj.clientId).close();
+        peerConnections.delete(obj.clientId);
+      }
+      return;
+    } else if (obj.action === 'signal') {
+      if (obj.to !== myClientId) return;
+      await handleSignal(obj.from, obj.data);
+      return;
+    }
+
+    appendMessage(obj);
   });
+
+  els.btnJoinAudio.addEventListener('click', () => startMedia(false));
+  els.btnJoinVideo.addEventListener('click', () => startMedia(true));
+  els.btnScreenShare.addEventListener('click', () => startScreenShare());
+  els.btnHangUp.addEventListener('click', () => stopMedia());
 
   els.btnHost.addEventListener('click', async () => {
     saveName();

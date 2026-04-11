@@ -164,6 +164,29 @@ button.ghost {
   gap: 10px;
 }
 
+.call-controls {
+  display: flex;
+  gap: 8px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 10px;
+}
+
+.video-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.video-grid video {
+  width: 100%;
+  border-radius: 8px;
+  background: #000;
+  aspect-ratio: 16/9;
+  object-fit: cover;
+}
+
 .messages {
   flex: 1;
   overflow-y: auto;
