@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline';" />
+    <title>Wi‑Fi Chat</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <header class="top">
+      <h1>Wi‑Fi Chat</h1>
+      <p class="sub">Same network (LAN). One device hosts; others join with the host IP.</p>
+    </header>
+
+    <section class="panel setup">
+      <label class="field">
+        <span>Your name</span>
+        <input id="username" type="text" maxlength="32" placeholder="Guest" autocomplete="username" />
+      </label>
+      <div class="row">
+        <label class="field grow">
+          <span>Port</span>
+          <input id="port" type="number" min="1024" max="65535" value="37500" />
+        </label>
+      </div>
+      <div class="host-join">
+        <div class="card">
+          <h2>Host</h2>
+          <p class="hint">Listens on all interfaces so phones and PCs on your Wi‑Fi can connect.</p>
+          <button id="btnHost" type="button" class="primary">Start hosting</button>
+          <button id="btnStopHost" type="button" class="ghost" disabled>Stop hosting</button>
+          <div id="hostIps" class="ips" hidden></div>
+        </div>
+        <div class="card">
+          <h2>Join</h2>
+          <label class="field">
+            <span>Host IP</span>
+            <input id="joinHost" type="text" placeholder="e.g. 192.168.1.42" autocomplete="off" />
+          </label>
+          <button id="btnJoin" type="button" class="primary">Connect</button>
+          <button id="btnDisconnect" type="button" class="ghost" disabled>Disconnect</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel chat">
+      <div id="messages" class="messages" aria-live="polite"></div>
+      <form id="formSend" class="composer">
+        <input id="inputMsg" type="text" maxlength="2000" placeholder="Message…" autocomplete="off" disabled />
+        <button type="submit" id="btnSend" disabled>Send</button>
+      </form>
+    </section>
+
+    <footer id="status" class="status" role="status"></footer>
+
+    <script src="renderer.js"></script>
+  </body>
+</html>
