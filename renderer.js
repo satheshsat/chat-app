@@ -18,7 +18,12 @@ const els = {
   btnJoinVideo: $('btnJoinVideo'),
   btnScreenShare: $('btnScreenShare'),
   btnHangUp: $('btnHangUp'),
-  videoContainer: $('videoContainer')
+  videoContainer: $('videoContainer'),
+  incomingCallAlert: $('incomingCallAlert'),
+  callerName: $('callerName'),
+  btnAcceptVideo: $('btnAcceptVideo'),
+  btnAcceptAudio: $('btnAcceptAudio'),
+  btnDecline: $('btnDecline')
 };
 
 const STORAGE_NAME = 'wifi-chat-username';
@@ -94,10 +99,57 @@ function parseLine(line) {
 
 const myClientId = Math.random().toString(36).slice(2, 10);
 let localStream = null;
+let ringInterval = null;
+let audioCtx = null;
+let activeCallerId = null;
+
+function playRing() {
+  if (ringInterval) return;
+  if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  
+  if (audioCtx.state === 'suspended') {
+    audioCtx.resume();
+  }
+
+  ringInterval = setInterval(() => {
+    try {
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.frequency.setValueAtTime(440, audioCtx.currentTime);
+      osc.frequency.setValueAtTime(480, audioCtx.currentTime + 0.5);
+      gain.gain.setValueAtTime(0.1, audioCtx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 1);
+      osc.start();
+      osc.stop(audioCtx.currentTime + 1);
+    } catch(e) {}
+  }, 2000);
+}
+
+function stopRing() {
+  if (ringInterval) {
+    clearInterval(ringInterval);
+    ringInterval = null;
+  }
+}
+
+function showIncomingCall(callerNameText, callerId) {
+  activeCallerId = callerId;
+  els.callerName.textContent = callerNameText || 'Guest';
+  els.incomingCallAlert.hidden = false;
+  playRing();
+}
+
+function hideIncomingCall() {
+  activeCallerId = null;
+  els.incomingCallAlert.hidden = true;
+  stopRing();
+}
 const peerConnections = new Map();
 const rtcConfig = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
 
-async function startMedia(video) {
+async function startMedia(video, isInitiating = false) {
   try {
     localStream = await navigator.mediaDevices.getUserMedia({ video, audio: true });
     els.videoContainer.hidden = false;
@@ -108,13 +160,18 @@ async function startMedia(video) {
     els.btnScreenShare.disabled = true;
     els.btnHangUp.disabled = false;
 
-    wifiChat.sendLine({ action: 'call_join', clientId: myClientId });
+    hideIncomingCall();
+    if (isInitiating) {
+      wifiChat.sendLine({ action: 'call_ring', clientId: myClientId, user: displayName() });
+    } else {
+      wifiChat.sendLine({ action: 'call_join', clientId: myClientId, user: displayName() });
+    }
   } catch (e) {
     els.status.textContent = 'Media error: ' + e.message;
   }
 }
 
-async function startScreenShare() {
+async function startScreenShare(isInitiating = false) {
   try {
     localStream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
     els.videoContainer.hidden = false;
@@ -130,7 +187,12 @@ async function startScreenShare() {
       tracks[0].onended = () => stopMedia();
     }
 
-    wifiChat.sendLine({ action: 'call_join', clientId: myClientId });
+    hideIncomingCall();
+    if (isInitiating) {
+      wifiChat.sendLine({ action: 'call_ring', clientId: myClientId, user: displayName() });
+    } else {
+      wifiChat.sendLine({ action: 'call_join', clientId: myClientId, user: displayName() });
+    }
   } catch (e) {
     els.status.textContent = 'Screen share error: ' + e.message;
   }
@@ -247,12 +309,24 @@ function wireUi() {
     const obj = parseLine(line);
     if (!obj) return;
     
-    if (obj.action === 'call_join') {
+    if (obj.action === 'call_ring') {
+      if (obj.clientId !== myClientId) {
+        if (localStream) {
+          createPeerConnection(obj.clientId, true);
+        } else {
+          showIncomingCall(obj.user, obj.clientId);
+        }
+      }
+      return;
+    } else if (obj.action === 'call_join') {
       if (obj.clientId !== myClientId && localStream) {
         createPeerConnection(obj.clientId, true);
       }
       return;
     } else if (obj.action === 'call_leave') {
+      if (obj.clientId === activeCallerId) {
+        hideIncomingCall();
+      }
       removeVideo(obj.clientId);
       if (peerConnections.has(obj.clientId)) {
         peerConnections.get(obj.clientId).close();
@@ -268,10 +342,14 @@ function wireUi() {
     appendMessage(obj);
   });
 
-  els.btnJoinAudio.addEventListener('click', () => startMedia(false));
-  els.btnJoinVideo.addEventListener('click', () => startMedia(true));
-  els.btnScreenShare.addEventListener('click', () => startScreenShare());
+  els.btnJoinAudio.addEventListener('click', () => startMedia(false, true));
+  els.btnJoinVideo.addEventListener('click', () => startMedia(true, true));
+  els.btnScreenShare.addEventListener('click', () => startScreenShare(true));
   els.btnHangUp.addEventListener('click', () => stopMedia());
+
+  els.btnAcceptVideo.addEventListener('click', () => startMedia(true, false));
+  els.btnAcceptAudio.addEventListener('click', () => startMedia(false, false));
+  els.btnDecline.addEventListener('click', () => hideIncomingCall());
 
   els.btnHost.addEventListener('click', async () => {
     saveName();

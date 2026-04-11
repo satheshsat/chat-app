@@ -164,6 +164,24 @@ button.ghost {
   gap: 10px;
 }
 
+.incoming-alert {
+  background: var(--surface);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  padding: 14px;
+  margin-bottom: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  text-align: center;
+}
+
+.incoming-alert-buttons {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+}
+
 .call-controls {
   display: flex;
   gap: 8px;

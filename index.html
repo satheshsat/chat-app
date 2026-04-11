@@ -45,6 +45,16 @@
     </section>
 
     <section class="panel chat">
+      <div id="incomingCallAlert" class="incoming-alert" hidden>
+        <div>
+          <strong id="callerName">Someone</strong> is calling...
+        </div>
+        <div class="incoming-alert-buttons">
+          <button id="btnAcceptVideo" type="button" class="primary">📹 Video</button>
+          <button id="btnAcceptAudio" type="button" class="primary">📞 Audio</button>
+          <button id="btnDecline" type="button" class="ghost">❌ Decline</button>
+        </div>
+      </div>
       <div class="call-controls">
         <button id="btnJoinAudio" type="button" class="ghost" disabled>Audio Call</button>
         <button id="btnJoinVideo" type="button" class="ghost" disabled>Video Call</button>
