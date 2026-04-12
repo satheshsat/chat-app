@@ -147,6 +147,7 @@ function hideIncomingCall() {
   stopRing();
 }
 const peerConnections = new Map();
+const pendingCandidates = new Map();
 const rtcConfig = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
 
 async function startMedia(video, isInitiating = false) {
@@ -209,6 +210,7 @@ function stopMedia() {
     pc.close();
   }
   peerConnections.clear();
+  pendingCandidates.clear();
   
   els.btnJoinAudio.disabled = false;
   els.btnJoinVideo.disabled = false;
@@ -243,6 +245,7 @@ async function createPeerConnection(remoteId, isInitiator) {
   if (peerConnections.has(remoteId)) return peerConnections.get(remoteId);
   const pc = new RTCPeerConnection(rtcConfig);
   peerConnections.set(remoteId, pc);
+  pendingCandidates.set(remoteId, []);
 
   pc.onicecandidate = (e) => {
     if (e.candidate) {
@@ -256,10 +259,11 @@ async function createPeerConnection(remoteId, isInitiator) {
   };
 
   pc.onconnectionstatechange = () => {
-    if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed') {
+    if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed' || pc.connectionState === 'closed') {
       removeVideo(remoteId);
       pc.close();
       peerConnections.delete(remoteId);
+      pendingCandidates.delete(remoteId);
     }
   };
 
@@ -285,15 +289,27 @@ async function handleSignal(fromId, data) {
 
   if (data.sdp) {
     await pc.setRemoteDescription(new RTCSessionDescription(data.sdp));
+    
+    const queue = pendingCandidates.get(fromId) || [];
+    for (const c of queue) {
+      try { await pc.addIceCandidate(new RTCIceCandidate(c)); } catch (ignore) {}
+    }
+    pendingCandidates.delete(fromId);
+
     if (data.sdp.type === 'offer') {
       const answer = await pc.createAnswer();
       await pc.setLocalDescription(answer);
       wifiChat.sendLine({ action: 'signal', from: myClientId, to: fromId, data: { sdp: pc.localDescription }});
     }
   } else if (data.candidate) {
-    try {
-      await pc.addIceCandidate(new RTCIceCandidate(data.candidate));
-    } catch (ignore) {}
+    if (pc.remoteDescription && pc.remoteDescription.type) {
+      try {
+        await pc.addIceCandidate(new RTCIceCandidate(data.candidate));
+      } catch (ignore) {}
+    } else {
+      if (!pendingCandidates.has(fromId)) pendingCandidates.set(fromId, []);
+      pendingCandidates.get(fromId).push(data.candidate);
+    }
   }
 }
 
