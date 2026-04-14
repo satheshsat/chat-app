@@ -17,6 +17,8 @@ const els = {
   btnJoinAudio: $('btnJoinAudio'),
   btnJoinVideo: $('btnJoinVideo'),
   btnScreenShare: $('btnScreenShare'),
+  btnMicToggle: $('btnMicToggle'),
+  btnVideoToggle: $('btnVideoToggle'),
   btnHangUp: $('btnHangUp'),
   videoContainer: $('videoContainer'),
   incomingCallAlert: $('incomingCallAlert'),
@@ -99,9 +101,138 @@ function parseLine(line) {
 
 const myClientId = Math.random().toString(36).slice(2, 10);
 let localStream = null;
+let localRecorder = null;
+let localRecorderMimeType = '';
+let callActive = false;
 let ringInterval = null;
 let audioCtx = null;
 let activeCallerId = null;
+const remoteTcpMedia = new Map();
+
+function chooseRecorderMimeType(video) {
+  const candidates = video
+    ? ['video/webm;codecs=vp8,opus', 'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8', 'video/webm']
+    : ['audio/webm;codecs=opus', 'audio/webm'];
+  return candidates.find((t) => MediaRecorder.isTypeSupported(t)) || '';
+}
+
+function uint8ToBase64(uint8) {
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < uint8.length; i += chunkSize) {
+    binary += String.fromCharCode.apply(null, uint8.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+function base64ToUint8(base64) {
+  const binary = atob(base64);
+  const len = binary.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+function createTcpMediaElement(id, mediaType) {
+  const video = document.createElement('video');
+  video.id = 'tcpvid-' + id;
+  video.autoplay = true;
+  video.playsInline = true;
+  video.controls = false;
+  const mediaSource = new MediaSource();
+  video.src = URL.createObjectURL(mediaSource);
+  els.videoContainer.appendChild(video);
+
+  const entry = { mediaSource, sourceBuffer: null, queue: [] };
+  remoteTcpMedia.set(id, entry);
+
+  mediaSource.addEventListener('sourceopen', () => {
+    try {
+      entry.sourceBuffer = mediaSource.addSourceBuffer(mediaType);
+      entry.sourceBuffer.mode = 'sequence';
+      entry.sourceBuffer.addEventListener('updateend', () => {
+        if (entry.queue.length > 0 && !entry.sourceBuffer.updating) {
+          entry.sourceBuffer.appendBuffer(entry.queue.shift());
+        }
+      });
+    } catch (err) {
+      console.error('Could not create TCP media source buffer', err);
+    }
+  }, { once: true });
+
+  els.videoContainer.hidden = false;
+  return entry;
+}
+
+function appendTcpMediaChunk(id, mediaType, base64) {
+  const entry = remoteTcpMedia.get(id) || createTcpMediaElement(id, mediaType);
+  const chunk = base64ToUint8(base64);
+  if (!entry.sourceBuffer || entry.sourceBuffer.updating || entry.queue.length > 0) {
+    entry.queue.push(chunk);
+  } else {
+    try {
+      entry.sourceBuffer.appendBuffer(chunk);
+    } catch (err) {
+      console.error('TCP media append failed', err);
+      entry.queue.push(chunk);
+    }
+  }
+}
+
+function removeTcpMedia(id) {
+  const entry = remoteTcpMedia.get(id);
+  if (!entry) return;
+  const el = document.getElementById('tcpvid-' + id);
+  if (el) el.remove();
+  remoteTcpMedia.delete(id);
+  if (els.videoContainer.childElementCount === 0) {
+    els.videoContainer.hidden = true;
+  }
+}
+
+function startTcpMediaRecording(video) {
+  const mimeType = chooseRecorderMimeType(video);
+  if (!mimeType) {
+    els.status.textContent = 'Media recording not supported in this browser.';
+    return;
+  }
+
+  localRecorderMimeType = mimeType;
+  try {
+    localRecorder = new MediaRecorder(localStream, { mimeType });
+  } catch (err) {
+    els.status.textContent = 'Media recorder failed: ' + err.message;
+    return;
+  }
+
+  localRecorder.ondataavailable = async (event) => {
+    if (!event.data || event.data.size === 0 || !callActive) return;
+    try {
+      const buffer = await event.data.arrayBuffer();
+      const base64 = uint8ToBase64(new Uint8Array(buffer));
+      wifiChat.sendLine({
+        action: 'media_chunk',
+        clientId: myClientId,
+        mediaType: localRecorderMimeType,
+        data: base64
+      });
+    } catch (err) {
+      console.error('Failed to encode media chunk', err);
+    }
+  };
+
+  localRecorder.start(250);
+}
+
+function stopTcpMediaRecording() {
+  if (localRecorder && localRecorder.state !== 'inactive') {
+    localRecorder.stop();
+  }
+  localRecorder = null;
+  localRecorderMimeType = '';
+}
 
 function playRing() {
   if (ringInterval) return;
@@ -156,16 +287,20 @@ async function startMedia(video, isInitiating = false) {
     els.videoContainer.hidden = false;
     addVideo(myClientId, localStream, true);
     
+    callActive = !isInitiating;
+    startTcpMediaRecording(video);
+
     els.btnJoinAudio.disabled = true;
     els.btnJoinVideo.disabled = true;
     els.btnScreenShare.disabled = true;
     els.btnHangUp.disabled = false;
 
+    updateMediaButtons();
     hideIncomingCall();
     if (isInitiating) {
       wifiChat.sendLine({ action: 'call_ring', clientId: myClientId, user: displayName() });
     } else {
-      wifiChat.sendLine({ action: 'call_join', clientId: myClientId, user: displayName() });
+      wifiChat.sendLine({ action: 'call_accept', clientId: myClientId, user: displayName(), mediaType: video ? 'video' : 'audio' });
     }
   } catch (e) {
     els.status.textContent = 'Media error: ' + e.message;
@@ -178,11 +313,15 @@ async function startScreenShare(isInitiating = false) {
     els.videoContainer.hidden = false;
     addVideo(myClientId, localStream, true); 
     
+    callActive = !isInitiating;
+    startTcpMediaRecording(true);
+
     els.btnJoinAudio.disabled = true;
     els.btnJoinVideo.disabled = true;
     els.btnScreenShare.disabled = true;
     els.btnHangUp.disabled = false;
 
+    updateMediaButtons();
     const tracks = localStream.getVideoTracks();
     if (tracks.length > 0) {
       tracks[0].onended = () => stopMedia();
@@ -192,7 +331,7 @@ async function startScreenShare(isInitiating = false) {
     if (isInitiating) {
       wifiChat.sendLine({ action: 'call_ring', clientId: myClientId, user: displayName() });
     } else {
-      wifiChat.sendLine({ action: 'call_join', clientId: myClientId, user: displayName() });
+      wifiChat.sendLine({ action: 'call_accept', clientId: myClientId, user: displayName(), mediaType: 'video' });
     }
   } catch (e) {
     els.status.textContent = 'Screen share error: ' + e.message;
@@ -204,6 +343,9 @@ function stopMedia() {
     localStream.getTracks().forEach(t => t.stop());
     localStream = null;
   }
+  stopTcpMediaRecording();
+  callActive = false;
+
   els.videoContainer.innerHTML = '';
   els.videoContainer.hidden = true;
   for (const pc of peerConnections.values()) {
@@ -217,7 +359,42 @@ function stopMedia() {
   els.btnScreenShare.disabled = false;
   els.btnHangUp.disabled = true;
 
+  updateMediaButtons();
+  wifiChat.sendLine({ action: 'media_stop', clientId: myClientId });
   wifiChat.sendLine({ action: 'call_leave', clientId: myClientId });
+}
+
+function updateMediaButtons() {
+  const hasStream = !!localStream;
+  const audioTracks = localStream?.getAudioTracks() || [];
+  const videoTracks = localStream?.getVideoTracks() || [];
+  const audioEnabled = audioTracks.some((track) => track.enabled);
+  const videoEnabled = videoTracks.some((track) => track.enabled);
+
+  els.btnMicToggle.disabled = !hasStream || audioTracks.length === 0;
+  els.btnVideoToggle.disabled = !hasStream || videoTracks.length === 0;
+  els.btnMicToggle.textContent = audioEnabled ? 'Mic On' : 'Mic Off';
+  els.btnVideoToggle.textContent = videoEnabled ? 'Video On' : 'Video Off';
+  els.btnMicToggle.className = audioEnabled ? 'primary' : 'ghost';
+  els.btnVideoToggle.className = videoEnabled ? 'primary' : 'ghost';
+}
+
+function toggleMic() {
+  if (!localStream) return;
+  const tracks = localStream.getAudioTracks();
+  if (!tracks.length) return;
+  const enable = !tracks.some((track) => track.enabled);
+  tracks.forEach((track) => { track.enabled = enable; });
+  updateMediaButtons();
+}
+
+function toggleVideo() {
+  if (!localStream) return;
+  const tracks = localStream.getVideoTracks();
+  if (!tracks.length) return;
+  const enable = !tracks.some((track) => track.enabled);
+  tracks.forEach((track) => { track.enabled = enable; });
+  updateMediaButtons();
 }
 
 function addVideo(id, stream, muted = false) {
@@ -315,6 +492,7 @@ async function handleSignal(fromId, data) {
 
 function wireUi() {
   loadName();
+  updateMediaButtons();
   els.username.addEventListener('change', saveName);
 
   wifiChat.onStatus((msg) => {
@@ -334,9 +512,19 @@ function wireUi() {
         }
       }
       return;
-    } else if (obj.action === 'call_join') {
-      if (obj.clientId !== myClientId && localStream) {
-        createPeerConnection(obj.clientId, true);
+    } else if (obj.action === 'call_accept') {
+      if (obj.clientId !== myClientId) {
+        callActive = true;
+      }
+      return;
+    } else if (obj.action === 'media_chunk') {
+      if (obj.clientId !== myClientId) {
+        appendTcpMediaChunk(obj.clientId, obj.mediaType, obj.data);
+      }
+      return;
+    } else if (obj.action === 'media_stop') {
+      if (obj.clientId !== myClientId) {
+        removeTcpMedia(obj.clientId);
       }
       return;
     } else if (obj.action === 'call_leave') {
@@ -344,6 +532,7 @@ function wireUi() {
         hideIncomingCall();
       }
       removeVideo(obj.clientId);
+      removeTcpMedia(obj.clientId);
       if (peerConnections.has(obj.clientId)) {
         peerConnections.get(obj.clientId).close();
         peerConnections.delete(obj.clientId);
@@ -366,6 +555,8 @@ function wireUi() {
   els.btnAcceptVideo.addEventListener('click', () => startMedia(true, false));
   els.btnAcceptAudio.addEventListener('click', () => startMedia(false, false));
   els.btnDecline.addEventListener('click', () => hideIncomingCall());
+  els.btnMicToggle.addEventListener('click', () => toggleMic());
+  els.btnVideoToggle.addEventListener('click', () => toggleVideo());
 
   els.btnHost.addEventListener('click', async () => {
     saveName();
